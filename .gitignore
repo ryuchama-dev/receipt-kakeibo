@@ -221,3 +221,24 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# ---- receipt-kakeibo 固有 ----
+# 秘密情報（.env.example だけコミットする）
+.env.*
+!.env.example
+
+# SQLite の DB ファイル
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+
+# レシート画像・バックアップ・ログ（フォルダだけ残す）
+data/images/*
+!data/images/.gitkeep
+data/backups/*
+!data/backups/.gitkeep
+logs/*
+!logs/.gitkeep
