@@ -28,8 +28,11 @@ A household budget bot: post a receipt photo to Discord, and AI agents on a Rasp
 ```
 receipt-kakeibo/
 ├── kakeibo/            # アプリ本体（Python パッケージ）
-│   ├── agents/         # 読み取り係・分類係・検算係
-│   └── db/             # 記帳係と DB アクセス
+│   ├── __main__.py     # python -m kakeibo で起動
+│   ├── bot.py          # Discord ボット（ping、画像受付、✅ ボタン）
+│   ├── pipeline.py     # 係のリレー：読み取り係 → 分類係 → 検算係
+│   ├── agents/         # 読み取り係・分類係・検算係（schemas.py が受け渡しの形）
+│   └── db/ledger.py    # 記帳係（DB への書き込み）
 ├── scripts/            # DB 初期化・バックアップなどの補助スクリプト
 ├── deploy/             # systemd のユニットファイルなど（フェーズ4）
 ├── tests/              # テスト
@@ -53,10 +56,27 @@ source .venv/bin/activate
 pip install -r requirements.txt
 
 cp .env.example .env   # トークンと API キーを入れる
-sqlite3 data/kakeibo.db < schema.sql
+python -m kakeibo      # 起動（DB は初回に自動で作る）
+```
+
+Discord の Developer Portal でボットの **Message Content Intent** をオンにしておくこと。
+#レシート で「ping」と送って「pong」が返ってきたら接続 OK。
+
+テスト（API も Discord も呼ばない）：
+
+```bash
+pytest
 ```
 
 必要なもの：Raspberry Pi 4 以上、Python 3.10 以上、Discord ボット（Developer Portal で作成）、画像を読める AI モデルの API キー。
+
+## いま動くところ
+
+- 「ping」→「pong」
+- 画像を投稿 → 画像を `data/images/YYYY/MM/DD/` に保存 → 読み取り係 → 分類係 → 検算係 → 結果を返信
+- 検算でおかしいところがあれば理由つきで「要確認」を出す（合計のずれ、日付、未分類、二重登録など）
+- ✅ を押すと記帳係が SQLite に登録する（同じ店・日・合計は登録しない）
+- ✏️ 修正フォームはまだ（フェーズ3）
 
 ## 使い方（v1.0 の予定）
 
