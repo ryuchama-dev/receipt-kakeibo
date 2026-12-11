@@ -1,0 +1,13 @@
+# イメージに入れないもの（秘密情報・データ・開発用）
+.env
+.env.*
+!.env.example
+.git
+.venv
+data
+logs
+tests
+docs
+**/__pycache__
+**/*.pyc
+.pytest_cache

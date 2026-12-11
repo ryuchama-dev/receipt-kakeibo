@@ -1,6 +1,7 @@
 # ラズパイで 24 時間動かす手順
 
-receipt-kakeibo をラズパイに入れて、電源を入れたら勝手に起動し、落ちても勝手に立ち直るようにする手順。
+receipt-kakeibo を Docker でラズパイに入れて、電源を入れたら勝手に起動し、落ちても勝手に立ち直るようにする手順。
+Python のライブラリは uv で管理してて、Docker イメージの中で `uv.lock` どおりに入る。ラズパイに Python や uv を入れる必要はない。
 作業は Mac などから SSH でラズパイに入ってやる前提。
 
 コマンドの `$` はラズパイ上で打つという意味（`$` 自体は打たない）。
@@ -41,20 +42,19 @@ receipt-kakeibo をラズパイに入れて、電源を入れたら勝手に起�
 
 ---
 
-## 1. ラズパイの OS と Python を確認
+## 1. ラズパイの OS を確認
 
 ```bash
 $ cat /etc/os-release | head -3
-$ uname -m          # aarch64 なら 64bit。armv7l でも動くはずやけど 64bit 推奨
-$ python3 --version # 3.10 以上なら OK
+$ uname -m          # aarch64 なら 64bit。Docker を使うので 64bit 推奨
 ```
 
-Raspberry Pi OS（Bookworm 以降）なら Python 3.11 以上が入ってるので、そのままでええ。
-ついでに OS を最新にして、git と venv を入れておく。
+32bit（`armv7l`）やったら、Raspberry Pi Imager で 64bit 版の Raspberry Pi OS (Lite で十分) を入れ直すのがおすすめ。
+OS を最新にして、git を入れておく。
 
 ```bash
 $ sudo apt update && sudo apt full-upgrade -y
-$ sudo apt install -y git python3-venv
+$ sudo apt install -y git
 ```
 
 時刻がずれてると Discord や API につながらへんので、合ってるか見ておく。
@@ -66,7 +66,27 @@ $ sudo timedatectl set-timezone Asia/Tokyo   # 未設定なら
 
 ---
 
-## 2. リポジトリを clone
+## 2. Docker を入れる
+
+Docker 公式のインストールスクリプトを使う（Compose も一緒に入る）。
+
+```bash
+$ curl -fsSL https://get.docker.com -o get-docker.sh
+$ sudo sh get-docker.sh
+$ sudo usermod -aG docker $USER   # sudo なしで docker を使えるようにする
+```
+
+ここで一度 SSH を抜けて入り直す（グループの変更を反映するため）。
+
+```bash
+$ docker version          # Client と Server の両方が出ればOK
+$ docker compose version
+$ systemctl is-enabled docker   # enabled なら、ラズパイ起動時に Docker も起動する
+```
+
+---
+
+## 3. リポジトリを clone
 
 ホームの下に置く（以下 `~/receipt-kakeibo` の前提で書く。別の場所でも動く）。
 
@@ -81,28 +101,12 @@ $ cd receipt-kakeibo
 
 ---
 
-## 3. venv を作って依存を入れる
-
-Raspberry Pi OS ではシステムの Python に直接 `pip install` できへん（PEP 668）ので、必ず venv を使う。
-
-```bash
-$ python3 -m venv .venv
-$ source .venv/bin/activate
-(.venv) $ pip install --upgrade pip
-(.venv) $ pip install -r requirements.txt
-```
-
-`pydantic-core` などは ARM 用のビルド済みパッケージがあるので普通は数分で終わる。
-もし長時間ビルドが始まったら、OS が 32bit かどうかを確認する。
-
----
-
 ## 4. `.env` を作る
 
 ```bash
-(.venv) $ cp .env.example .env
-(.venv) $ chmod 600 .env      # 自分以外は読めへんようにする
-(.venv) $ nano .env
+$ cp .env.example .env
+$ chmod 600 .env      # 自分以外は読めへんようにする
+$ nano .env
 ```
 
 0 で用意した値を入れる。
@@ -113,123 +117,114 @@ $ source .venv/bin/activate
 | `DISCORD_CHANNEL_ID` | #レシート の ID |
 | `DISCORD_OWNER_ID` | 自分のユーザー ID |
 | `ANTHROPIC_API_KEY` | API キー |
-| `DB_PATH` / `IMAGE_DIR` / `BACKUP_DIR` / `LOG_DIR` | 保存先（下を参照） |
+| `KAKEIBO_DATA_DIR` / `KAKEIBO_LOG_DIR` | ホスト側の保存先（下を参照） |
 
-### 保存先はあとで変えられる
+### データはどこに溜まる？
 
-DB・画像・バックアップ・ログの置き場所はまだ決め打ちしてへん。
-初期値はリポジトリの中（`data/`、`logs/`）で、相対パスはリポジトリのフォルダからの相対になる。
+コンテナは作り直すと中身が消えるので、DB・画像・バックアップ・ログはコンテナの外（ラズパイ側のフォルダ）に置いてる。
+`docker compose up --build` で作り直しても、ここのデータは残る。
 
-USB SSD など別の場所にしたいときは、絶対パスを書けばええ。
+| コンテナの中 | ラズパイ側（初期値） | 中身 |
+|---|---|---|
+| `/app/data/kakeibo.db` | `./data/kakeibo.db` | SQLite の DB |
+| `/app/data/images/` | `./data/images/` | レシート画像（日付別） |
+| `/app/data/backups/` | `./data/backups/` | DB バックアップ（フェーズ4で作る予定） |
+| `/app/logs/` | `./logs/` | ログファイル |
+
+置き場所はまだ決め打ちしてへん。USB SSD など別の場所にしたいときは、`.env` に絶対パスを書けばええ。
 
 ```ini
-DB_PATH=/mnt/ssd/kakeibo/kakeibo.db
-IMAGE_DIR=/mnt/ssd/kakeibo/images
-BACKUP_DIR=/mnt/ssd/kakeibo/backups
-LOG_DIR=/mnt/ssd/kakeibo/logs
+KAKEIBO_DATA_DIR=/mnt/ssd/kakeibo/data
+KAKEIBO_LOG_DIR=/mnt/ssd/kakeibo/logs
 ```
 
-そのフォルダはボットを動かすユーザーが書き込めるようにしておく（`sudo chown -R $USER: /mnt/ssd/kakeibo`）。
+そのフォルダは **先に自分のユーザーで作っておく**（Docker に作らせると root の持ち物になって書き込めへん）。
+
+```bash
+$ mkdir -p /mnt/ssd/kakeibo/data /mnt/ssd/kakeibo/logs
+$ sudo chown -R $USER: /mnt/ssd/kakeibo
+```
+
+コンテナの中のボットは UID 1000 で動く。ラズパイの最初のユーザーはふつう 1000 なのでそのままでええ。
+`id -u` が 1000 以外やったら、`.env` に `APP_UID=…` と `APP_GID=…`（`id -g` の値）を足してからビルドする。
+
 SD カードは書き込みが多いと傷みやすいので、長く使うなら SSD に置くのがおすすめ。
 
 ---
 
-## 5. まず手で動かしてみる
-
-いきなり常駐させる前に、手で起動して動作確認する。
+## 5. ビルドして起動
 
 ```bash
-(.venv) $ python -m kakeibo
+$ docker compose up -d --build
+```
+
+初回はイメージのダウンロードとライブラリのインストールで数分かかる。
+
+```bash
+$ docker compose ps         # STATUS が Up ならOK
+$ docker compose logs -f    # ログを流す（Ctrl+C で抜ける。ボットは止まらへん）
 ```
 
 - Discord の #レシート で「ping」→「pong」が返ってきたら接続 OK
 - レシート画像を 1 枚投稿して、読み取り結果が返ってくるか見る
-- 終わったら `Ctrl+C` で止める
 
-「設定エラー: 〜が .env に入ってへん」と出たら `.env` を見直す。
+「設定エラー: 〜が .env に入ってへん」と出たら `.env` を直して `docker compose up -d` し直す。
 
----
+`compose.yaml` は `restart: unless-stopped` にしてあるので、
 
-## 6. systemd に登録して常駐させる
-
-```bash
-(.venv) $ deactivate
-$ bash deploy/install-service.sh
-$ sudo systemctl start kakeibo
-$ systemctl status kakeibo     # "active (running)" ならOK（q で抜ける）
-```
-
-`install-service.sh` は、`deploy/kakeibo.service` の中のユーザー名とフォルダを今の環境に置き換えて
-`/etc/systemd/system/kakeibo.service` に置き、起動時に自動で立ち上がるよう登録する。
-
-このユニットは次のように動く。
-
-- 電源を入れてネットワークがつながったら自動で起動
-- 落ちたら 10 秒後に自動で再起動（5 分で 5 回落ちたらあきらめて止まる）
-- `.venv` の Python で動き、リポジトリの `.env` を読む
-- root ではなく自分のユーザーで動く
+- ボットが落ちたら Docker が自動で再起動する
+- ラズパイを再起動したら、Docker と一緒にボットも自動で起動する
+- `docker compose down`（または `stop`）で自分で止めたときだけ止まったままになる
 
 再起動して本当に勝手に立ち上がるか、一度確かめておくと安心。
 
 ```bash
 $ sudo reboot
 # しばらくして SSH で入り直して
-$ systemctl status kakeibo
+$ cd ~/receipt-kakeibo && docker compose ps
 ```
 
 ---
 
-## 7. ログを見る
+## 6. ログを見る
 
 ```bash
-$ journalctl -u kakeibo -f              # リアルタイムで流す（Ctrl+C で抜ける）
-$ journalctl -u kakeibo -n 100          # 直近 100 行
-$ journalctl -u kakeibo --since today   # 今日の分
-$ journalctl -u kakeibo -b              # 今回の起動以降
+$ docker compose logs -f            # リアルタイムで流す
+$ docker compose logs --tail 100    # 直近 100 行
+$ docker compose logs --since 1h    # 直近 1 時間
+$ tail -f logs/kakeibo.log          # ボットが書いてるログファイル
 ```
 
-ボットは journald とは別に `LOG_DIR/kakeibo.log` にも書いてる。
+Docker 側のログは 10MB × 3 ファイルまでにしてある（`compose.yaml` の `logging`）。
 
-```bash
-$ tail -f logs/kakeibo.log
-```
-
-> いまの `kakeibo.log` は自動で分割・削除されへんので、ずっと動かすと少しずつ大きくなる。
+> いまの `logs/kakeibo.log` は自動で分割・削除されへんので、ずっと動かすと少しずつ大きくなる。
 > ログのローテーションはフェーズ4で入れる予定。
 
 ---
 
-## 8. よく使う操作
+## 7. よく使う操作
 
 ```bash
-$ sudo systemctl restart kakeibo   # 再起動（.env を書き換えたあとなど）
-$ sudo systemctl stop kakeibo      # 止める
-$ sudo systemctl start kakeibo     # 動かす
-$ sudo systemctl disable kakeibo   # 自動起動をやめる
-```
-
-5 分で 5 回落ちて止まったときは、ログで原因を直してから次で復帰させる。
-
-```bash
-$ sudo systemctl reset-failed kakeibo
-$ sudo systemctl start kakeibo
+$ docker compose restart       # 再起動
+$ docker compose up -d         # .env を書き換えたあと（restart だと .env を読み直さへん）
+$ docker compose down          # 止める（自動起動もしなくなる）
+$ docker compose up -d         # また動かす
+$ docker compose exec kakeibo sh   # コンテナの中に入る（調べもの用）
 ```
 
 ---
 
-## 9. 更新するとき
+## 8. 更新するとき
 
 ```bash
 $ cd ~/receipt-kakeibo
 $ git pull
-$ .venv/bin/pip install -r requirements.txt   # requirements.txt が変わったときだけ必要
-$ sudo systemctl restart kakeibo
-$ journalctl -u kakeibo -n 30                  # ちゃんと起動したか確認
+$ docker compose up -d --build     # 作り直して入れ替え。データは残る
+$ docker compose logs --tail 30    # ちゃんと起動したか確認
+$ docker image prune -f            # 古いイメージを消して SD カードを空ける
 ```
 
 `.env.example` に新しい項目が増えてたら、自分の `.env` にも足す（`diff .env.example .env` で比べられる）。
-
-`deploy/kakeibo.service` が変わったときは、もう一度 `bash deploy/install-service.sh` を実行してから restart する。
 
 ---
 
@@ -239,7 +234,22 @@ $ journalctl -u kakeibo -n 30                  # ちゃんと起動したか確�
 |---|---|
 | 「ping」に反応せえへん | Message Content Intent がオンか / `DISCORD_CHANNEL_ID` が合ってるか / ボットがそのチャンネルを見られるか |
 | 他の人の投稿に反応せえへん | 仕様（`DISCORD_OWNER_ID` 以外は無視する） |
-| `systemctl status` が failed | `journalctl -u kakeibo -n 50` でエラーを見る |
-| `Permission denied` | 保存先フォルダの持ち主（`ls -ld フォルダ`） |
+| `docker compose ps` で Restarting を繰り返す | `docker compose logs --tail 50` でエラーを見る |
+| `Permission denied`（DB やログ） | 保存先フォルダの持ち主（`ls -ln フォルダ` で 1000 になってるか） |
+| `permission denied ... docker.sock` | `usermod -aG docker` のあと SSH を入り直したか |
 | 401 / authentication エラー | トークンや API キーの貼り間違い（前後の空白も） |
 | SSL / 証明書エラー | ラズパイの時刻（`timedatectl`） |
+
+---
+
+## （おまけ）Docker を使わずに動かすとき
+
+開発用の Mac などで直接動かすなら [uv](https://docs.astral.sh/uv/) を入れて：
+
+```bash
+$ uv sync              # .venv を作って uv.lock どおりにライブラリを入れる
+$ uv run python -m kakeibo
+$ uv run pytest        # テスト（API も Discord も呼ばない）
+```
+
+ライブラリを足すときは `uv add パッケージ名`（`pyproject.toml` と `uv.lock` が更新される）。
