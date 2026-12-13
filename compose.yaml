@@ -1,0 +1,33 @@
+# ラズパイで常駐させる設定
+#   起動:   docker compose up -d --build
+#   ログ:   docker compose logs -f
+#   停止:   docker compose down
+services:
+  kakeibo:
+    build:
+      context: .
+      args:
+        APP_UID: ${APP_UID:-1000}
+        APP_GID: ${APP_GID:-1000}
+    image: receipt-kakeibo:latest
+    container_name: kakeibo
+    # 落ちたら自動で再起動、ラズパイ再起動後も自動で起動（docker compose down で止めたときだけ止まる）
+    restart: unless-stopped
+    # トークン・API キー・モデル名などは .env から
+    env_file: .env
+    # コンテナの中の保存先は固定。ホスト側の置き場所は .env の KAKEIBO_DATA_DIR / KAKEIBO_LOG_DIR で変える
+    environment:
+      DB_PATH: /app/data/kakeibo.db
+      IMAGE_DIR: /app/data/images
+      BACKUP_DIR: /app/data/backups
+      LOG_DIR: /app/logs
+      TZ: ${TZ:-Asia/Tokyo}
+    volumes:
+      - ${KAKEIBO_DATA_DIR:-./data}:/app/data
+      - ${KAKEIBO_LOG_DIR:-./logs}:/app/logs
+    # docker のログ（stdout）が SD カードを食いつぶさないように上限をつける
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
